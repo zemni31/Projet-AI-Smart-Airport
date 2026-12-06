@@ -1,20 +1,29 @@
 #!/bin/bash
-# Demo complete sur une machine : lance P, B, C puis A, et nettoie a la fin.
-# Usage : ./run_demo.sh          (TU701 seul)
-#         ./run_demo.sh multi    (TU701 + TU703)
-
+# Usage : ./run_demo.sh [multi]            (mode autonome avec node_b en C)
+#         ./run_demo.sh --real-ia [multi]  (mode integre avec ../ia/risk_server.py)
 cd "$(dirname "$0")" || exit 1
 make -s || exit 1
 
+REAL_IA=0
+if [ "$1" = "--real-ia" ]; then
+    REAL_IA=1
+    shift
+fi
+
 cleanup() {
-    kill "$PID_P" "$PID_B" "$PID_C" 2>/dev/null
+    kill $PIDS 2>/dev/null
     wait 2>/dev/null
 }
 trap cleanup EXIT INT TERM
 
-./node_p & PID_P=$!
-./node_b & PID_B=$!
-./node_c & PID_C=$!
+./node_p & PIDS="$!"
+if [ "$REAL_IA" -eq 1 ]; then
+    (cd ../ia && python3 risk_server.py --port 5002) & PIDS="$PIDS $!"
+    sleep 1.2
+else
+    ./node_b & PIDS="$PIDS $!"
+fi
+./node_c & PIDS="$PIDS $!"
 sleep 0.5
 
 ./node_a "$@"

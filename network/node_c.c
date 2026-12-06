@@ -1,26 +1,20 @@
-/* Noeud C - Decision / Ordonnancement (conforme au rapport Projet_STR.pdf) :
+/* Noeud C - Decision / Ordonnancement :
  *   - Matrice des distances entre G12, G15, G18 et G20 (Table 1)
- *   - Planning initial : G12->TU701, G15->libre, G18->TU702, G20->TU703 (Table 2)
- *   - Regles de decision a profondeur 1 (Section 2.3) :
- *       * Vol sans correspondance : garde sa porte ou porte libre la plus proche (sans IA)
- *       * Vol normal avec correspondance : garde sa porte si disponible, sinon porte libre
- *         minimisant dist(prevue, cand) + dist(cand, depart)
- *       * Vol urgent (retard > 0 et risque >= 0.80) : evalue portes libres + portes de vols
- *         normaux sans correspondance (exclut vols avec correspondance et vols urgents),
- *         choisit le risque minimal et deplace eventuellement le vol sans correspondance
- *         vers la porte libre la plus proche (profondeur max 1).
+ *   - Planning initial gere via sync/gates.c : G12->TU701, G15->libre, G18->TU702, G20->TU703
+ *   - Regles de decision a profondeur 1 (Section 2.3) avec verification d'invariant sync
  */
 #include "net.h"
+#include "../sync/gates.h"
 
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-#define URGENT_THRESHOLD 0.80
-#define NB_GATES         4
-#define MAX_FLIGHTS      16
+#define MAX_FLIGHTS 16
 
-/* Table 1 : distances de marche entre portes (en metres) */
+/* Table 1 : distances de marche entre portes (en metres)
+ * Indices identiques a sync/gates.c : 0=G12, 1=G15, 2=G18, 3=G20 */
 static const double DIST[NB_GATES][NB_GATES] = {
     /*        G12    G15    G18    G20 */
     /* G12 */ {   0,   300,   500,   750 },
@@ -28,18 +22,6 @@ static const double DIST[NB_GATES][NB_GATES] = {
     /* G18 */ { 500,   200,     0,   250 },
     /* G20 */ { 750,   450,   250,     0 },
 };
-
-typedef enum {
-    GATE_FREE = 0,
-    GATE_RESERVED,
-    GATE_UNAVAILABLE
-} gate_status_t;
-
-typedef struct {
-    char          id[8];
-    gate_status_t status;
-    char          flight[16];    /* vol actuellement affecte, ou "" */
-} gate_t;
 
 typedef struct {
     char   id[16];
@@ -55,13 +37,6 @@ typedef struct {
 } flight_state_t;
 
 /* Planning initial (Table 2) : seule G15 est libre au demarrage */
-static gate_t gates[NB_GATES] = {
-    { "G12", GATE_RESERVED, "TU701" },
-    { "G15", GATE_FREE,     ""      },
-    { "G18", GATE_RESERVED, "TU702" },
-    { "G20", GATE_RESERVED, "TU703" },
-};
-
 static flight_state_t flights[MAX_FLIGHTS] = {
     { "TU701", "G12", "G12", "G20", 35, 0, 0, -1.0, 0, 0.0 },
     { "TU702", "G18", "G18", "",     0, 0, 0,  0.0, 0, 0.0 },
@@ -69,21 +44,14 @@ static flight_state_t flights[MAX_FLIGHTS] = {
 };
 static int nb_flights = 3;
 
-static double          g_security_wait = 12.0;
-static pthread_mutex_t state_lock      = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t decision_lock   = PTHREAD_MUTEX_INITIALIZER;  /* un seul evenement decide a la fois */
+static double          g_urgent_threshold = 0.80;
+static double          g_security_wait    = 12.0;
+static pthread_mutex_t state_lock         = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t decision_lock      = PTHREAD_MUTEX_INITIALIZER;
 
 static node_t to_a, to_b, to_p;
 
 /* ---------- Helpers (appeler avec state_lock pris) ---------- */
-
-static int gate_index(const char *id)
-{
-    if (!id || !*id) return -1;
-    for (int i = 0; i < NB_GATES; i++)
-        if (strcmp(gates[i].id, id) == 0) return i;
-    return -1;
-}
 
 static flight_state_t *find_flight(const char *id)
 {
@@ -104,21 +72,32 @@ static flight_state_t *get_or_add_flight(const char *id)
     return f;
 }
 
+static int is_gate_free(int g_idx)
+{
+    return (g_idx >= 0 && g_idx < NB_GATES && gate_get_state(g_idx) == GATE_FREE);
+}
+
 static int is_gate_usable_for(int g_idx, const char *flight_id)
 {
     if (g_idx < 0 || g_idx >= NB_GATES) return 0;
-    if (gates[g_idx].status == GATE_FREE) return 1;
-    if (gates[g_idx].status == GATE_RESERVED &&
-        strcmp(gates[g_idx].flight, flight_id) == 0)
-        return 1;
+    gate_state_t st = gate_get_state(g_idx);
+    if (st == GATE_FREE) return 1;
+    if (st == GATE_RESERVED) {
+        char owner[FLIGHT_ID_LEN];
+        gate_owner(g_idx, owner, sizeof owner);
+        return strcmp(owner, flight_id) == 0;
+    }
     return 0;
 }
 
 static int is_displaceable_gate(int g_idx)
 {
     if (g_idx < 0 || g_idx >= NB_GATES) return 0;
-    if (gates[g_idx].status != GATE_RESERVED || !gates[g_idx].flight[0]) return 0;
-    flight_state_t *other = find_flight(gates[g_idx].flight);
+    if (gate_get_state(g_idx) != GATE_RESERVED) return 0;
+    char owner[FLIGHT_ID_LEN];
+    gate_owner(g_idx, owner, sizeof owner);
+    if (strcmp(owner, "NONE") == 0) return 0;
+    flight_state_t *other = find_flight(owner);
     if (!other) return 0;
     /* Profondeur 1 : seul un vol normal, sans correspondance et non deja deplace peut etre deplace */
     return (other->nb_connections == 0 && !other->urgent && !other->displaced);
@@ -129,7 +108,7 @@ static int find_closest_free_gate(int ref_idx, int exclude_idx)
     int best = -1;
     double best_d = 1e9;
     for (int i = 0; i < NB_GATES; i++) {
-        if (i == exclude_idx || gates[i].status != GATE_FREE) continue;
+        if (i == exclude_idx || !is_gate_free(i)) continue;
         double d = (ref_idx >= 0) ? DIST[ref_idx][i] : 0.0;
         if (d < best_d) {
             best_d = d;
@@ -139,18 +118,31 @@ static int find_closest_free_gate(int ref_idx, int exclude_idx)
     return best;
 }
 
-static void assign_gate_locked(flight_state_t *f, int new_idx)
+/* Libere l'ancienne porte d'un vol dans sync/gates.c si elle lui appartient encore */
+static void release_old_gate_if_owned(const flight_state_t *f, int keep_idx)
 {
-    int old_idx = gate_index(f->gate);
-    if (old_idx >= 0 && old_idx != new_idx &&
-        gates[old_idx].status == GATE_RESERVED &&
-        strcmp(gates[old_idx].flight, f->id) == 0) {
-        gates[old_idx].status = GATE_FREE;
-        gates[old_idx].flight[0] = '\0';
+    int old_idx = gate_id_from_name(f->gate);
+    if (old_idx >= 0 && old_idx != keep_idx) {
+        char owner[FLIGHT_ID_LEN];
+        gate_owner(old_idx, owner, sizeof owner);
+        if (strcmp(owner, f->id) == 0)
+            release_gate(old_idx);
     }
-    gates[new_idx].status = GATE_RESERVED;
-    snprintf(gates[new_idx].flight, sizeof gates[new_idx].flight, "%s", f->id);
-    snprintf(f->gate, sizeof f->gate, "%s", gates[new_idx].id);
+}
+
+/* Reserve une porte libre (ou conserve celle deja detenue) via sync/gates.c */
+static int assign_free_gate_sync(flight_state_t *f, int new_idx)
+{
+    char owner[FLIGHT_ID_LEN];
+    gate_owner(new_idx, owner, sizeof owner);
+
+    if (strcmp(owner, f->id) != 0) {
+        release_old_gate_if_owned(f, new_idx);
+        if (reserve_specific_gate(new_idx, f->id) < 0)
+            return -1;
+    }
+    snprintf(f->gate, sizeof f->gate, "%s", gate_name(new_idx));
+    return 0;
 }
 
 /* ---------- Envoi reseau (appeler hors state_lock) ---------- */
@@ -207,19 +199,22 @@ static void handle_gate_unavailable(const message_t *m)
     if (json_get_str(m->payload, "gate", gate_id, sizeof gate_id) < 0) return;
 
     pthread_mutex_lock(&state_lock);
-    int idx = gate_index(gate_id);
+    int idx = gate_id_from_name(gate_id);
     if (idx >= 0) {
-        if (gates[idx].flight[0]) {
-            flight_state_t *f = find_flight(gates[idx].flight);
+        char owner[FLIGHT_ID_LEN];
+        gate_owner(idx, owner, sizeof owner);
+        if (strcmp(owner, "NONE") != 0) {
+            flight_state_t *f = find_flight(owner);
             if (f && strcmp(f->gate, gate_id) == 0)
                 f->gate[0] = '\0';
         }
-        gates[idx].status = GATE_UNAVAILABLE;
-        gates[idx].flight[0] = '\0';
+        gate_set_unavailable(idx);
     }
+    int inv = gates_check_invariant();
     pthread_mutex_unlock(&state_lock);
 
-    log_msg("NODE_C", "GATE_UNAVAILABLE : porte %s marquee indisponible", gate_id);
+    log_msg("NODE_C", "GATE_UNAVAILABLE : porte %s marquee indisponible (invariant sync: %s)",
+            gate_id, inv ? "OK" : "VIOLATION");
 }
 
 static void handle_queue_alert(const message_t *m)
@@ -258,7 +253,7 @@ static void handle_flight_delay(const message_t *m)
         pthread_mutex_unlock(&state_lock);
         return;
     }
-    if (f->decided && f->decided_delay == delay) {      /* retransmission : deja traite */
+    if (f->decided && f->decided_delay == delay) {
         pthread_mutex_unlock(&state_lock);
         log_msg("NODE_C", "FLIGHT_DELAY %s retard=%.0f deja traite : doublon ignore", flight_id, delay);
         return;
@@ -268,28 +263,29 @@ static void handle_flight_delay(const message_t *m)
     if (!has_sec)        sec_wait = g_security_wait;
 
     nb_conn        = f->nb_connections;
-    planned_idx    = gate_index(f->planned_gate);
-    dep_idx        = gate_index(f->dep_gate);
+    planned_idx    = gate_id_from_name(f->planned_gate);
+    dep_idx        = gate_id_from_name(f->dep_gate);
     planned_usable = is_gate_usable_for(planned_idx, flight_id);
-    if (planned_idx >= 0) snprintf(planned_name, sizeof planned_name, "%s", gates[planned_idx].id);
-    if (dep_idx >= 0)     snprintf(dep_name, sizeof dep_name, "%s", gates[dep_idx].id);
+    if (planned_idx >= 0) snprintf(planned_name, sizeof planned_name, "%s", gate_name(planned_idx));
+    if (dep_idx >= 0)     snprintf(dep_name, sizeof dep_name, "%s", gate_name(dep_idx));
 
     /* Cas A : vol sans correspondance -> pas d'appel IA */
     if (nb_conn == 0) {
         int chosen = planned_usable ? planned_idx : find_closest_free_gate(planned_idx, -1);
-        if (chosen < 0) {
+        if (chosen < 0 || assign_free_gate_sync(f, chosen) < 0) {
             pthread_mutex_unlock(&state_lock);
             log_msg("NODE_C", "ERREUR : aucune porte libre pour %s", flight_id);
             return;
         }
-        assign_gate_locked(f, chosen);
-        f->decided = 1;  f->decided_delay = delay;
+        f->decided = 1;
+        f->decided_delay = delay;
+        int inv = gates_check_invariant();
         char chosen_name[8];
-        snprintf(chosen_name, sizeof chosen_name, "%s", gates[chosen].id);
+        snprintf(chosen_name, sizeof chosen_name, "%s", gate_name(chosen));
         pthread_mutex_unlock(&state_lock);
 
-        log_msg("NODE_C", "DECISION %s (sans correspondance) : porte=%s priorite=NORMAL (sans IA)",
-                flight_id, chosen_name);
+        log_msg("NODE_C", "DECISION %s (sans correspondance) : porte=%s priorite=NORMAL (sans IA, invariant sync: %s)",
+                flight_id, chosen_name, inv ? "OK" : "VIOLATION");
         broadcast_decision(flight_id, chosen_name, 0.0, "NORMAL", "GATE_ASSIGNED", t0, 0);
         return;
     }
@@ -318,19 +314,21 @@ static void handle_flight_delay(const message_t *m)
             max_risk  = r;
 
             /* Vol normal avec porte prevue libre : il la garde (Section 2.3) */
-            if (delay <= 0.0 || r < URGENT_THRESHOLD) {
+            if (delay <= 0.0 || r < g_urgent_threshold) {
                 pthread_mutex_lock(&state_lock);
                 f = find_flight(flight_id);
                 if (f) {
-                    assign_gate_locked(f, planned_idx);
-                    f->risk   = r;
-                    f->urgent = 0;
-                    f->decided = 1;  f->decided_delay = delay;
+                    assign_free_gate_sync(f, planned_idx);
+                    f->risk          = r;
+                    f->urgent        = 0;
+                    f->decided       = 1;
+                    f->decided_delay = delay;
                 }
+                int inv = gates_check_invariant();
                 pthread_mutex_unlock(&state_lock);
 
-                log_msg("NODE_C", "DECISION %s : porte=%s risque=%.2f priorite=NORMAL (garde porte prevue)",
-                        flight_id, planned_name, r);
+                log_msg("NODE_C", "DECISION %s : porte=%s risque=%.2f priorite=NORMAL (garde porte prevue, invariant sync: %s)",
+                        flight_id, planned_name, r, inv ? "OK" : "VIOLATION");
                 broadcast_decision(flight_id, planned_name, r, "NORMAL", "KEEP_PLANNED_GATE", t0, 1);
                 return;
             }
@@ -340,23 +338,30 @@ static void handle_flight_delay(const message_t *m)
         }
     }
 
-    /* B2 : porte prevue indisponible, ou vol devenu urgent -> collecte des candidats */
+    /* B2 : porte prevue indisponible, ou vol devenu urgent -> collecte des candidats via sync/gates.c */
     int  free_idx[NB_GATES], nb_free = 0;
     int  disp_idx[NB_GATES], nb_disp = 0;
-    char disp_owner[NB_GATES][16];
+    char disp_owner[NB_GATES][FLIGHT_ID_LEN];
 
     pthread_mutex_lock(&state_lock);
     for (int i = 0; i < NB_GATES; i++) {
         if (i == planned_idx && planned_usable) continue;
-        if (gates[i].status == GATE_FREE) {
+        gate_state_t st = gate_get_state(i);
+        if (st == GATE_UNAVAILABLE) continue;
+
+        if (st == GATE_FREE) {
             free_idx[nb_free++] = i;
-        } else if (is_displaceable_gate(i)) {
-            disp_idx[nb_disp] = i;
-            snprintf(disp_owner[nb_disp], sizeof disp_owner[nb_disp], "%s", gates[i].flight);
-            nb_disp++;
-        } else if (gates[i].status == GATE_RESERVED && strcmp(gates[i].flight, flight_id) != 0) {
-            log_msg("NODE_C", "  porte %s exclue (prevue pour %s, protegee)",
-                    gates[i].id, gates[i].flight);
+        } else if (st == GATE_RESERVED) {
+            char owner[FLIGHT_ID_LEN];
+            gate_owner(i, owner, sizeof owner);
+            if (is_displaceable_gate(i)) {
+                disp_idx[nb_disp] = i;
+                snprintf(disp_owner[nb_disp], sizeof disp_owner[nb_disp], "%s", owner);
+                nb_disp++;
+            } else if (strcmp(owner, flight_id) != 0) {
+                log_msg("NODE_C", "  porte %s exclue (prevue pour %s, protegee)",
+                        gate_name(i), owner);
+            }
         }
     }
     pthread_mutex_unlock(&state_lock);
@@ -366,18 +371,18 @@ static void handle_flight_delay(const message_t *m)
         int g = free_idx[i];
         double d = (dep_idx >= 0) ? DIST[g][dep_idx] : 0.0;
         double r = 0.0;
-        int qr = query_risk(flight_id, gates[g].id, delay, nb_conn, time_left, d, sec_wait, &r);
+        int qr = query_risk(flight_id, gate_name(g), delay, nb_conn, time_left, d, sec_wait, &r);
         if (qr == 0) {
             log_msg("NODE_C", "  porte %s (libre, %.0f m -> %s) -> risque=%.2f (RTT %.3f ms)",
-                    gates[g].id, d, dep_name, r, to_b.last_rtt_ms);
+                    gate_name(g), d, dep_name, r, to_b.last_rtt_ms);
             if (r > max_risk) max_risk = r;
-            if (delay > 0.0 && r >= URGENT_THRESHOLD) is_urgent = 1;
+            if (delay > 0.0 && r >= g_urgent_threshold) is_urgent = 1;
             if (r < best_risk) {
                 best_risk = r;
                 best_idx  = g;
             }
         } else if (qr == -1) {
-            b_unreachable = 1;   /* circuit breaker : ne pas retenter 5x sur les autres portes */
+            b_unreachable = 1;
         }
     }
 
@@ -387,10 +392,10 @@ static void handle_flight_delay(const message_t *m)
             int g = disp_idx[i];
             double d = (dep_idx >= 0) ? DIST[g][dep_idx] : 0.0;
             double r = 0.0;
-            int qr = query_risk(flight_id, gates[g].id, delay, nb_conn, time_left, d, sec_wait, &r);
+            int qr = query_risk(flight_id, gate_name(g), delay, nb_conn, time_left, d, sec_wait, &r);
             if (qr == 0) {
                 log_msg("NODE_C", "  porte %s (prevue pour %s, %.0f m -> %s) -> risque=%.2f (RTT %.3f ms)",
-                        gates[g].id, disp_owner[i], d, dep_name, r, to_b.last_rtt_ms);
+                        gate_name(g), disp_owner[i], d, dep_name, r, to_b.last_rtt_ms);
                 if (r > max_risk) max_risk = r;
                 if (r < best_risk) {
                     best_risk = r;
@@ -414,10 +419,8 @@ static void handle_flight_delay(const message_t *m)
         prio       = "URGENT";
         if (chosen_idx >= 0)
             log_msg("NODE_C", "MODE DEGRADE %s : NODE_B injoignable -> porte %s par defaut (URGENT)",
-                    flight_id, gates[chosen_idx].id);
+                    flight_id, gate_name(chosen_idx));
     } else if (!is_urgent && nb_free > 0) {
-        /* Vol normal dont la porte prevue est indisponible :
-         * porte libre minimisant dist(prevue, cand) + dist(cand, depart), tie-break sur dist(cand, depart) */
         int best_norm = free_idx[0];
         double best_sum = 1e9, best_dep = 1e9;
         for (int i = 0; i < nb_free; i++) {
@@ -439,46 +442,63 @@ static void handle_flight_delay(const message_t *m)
         return;
     }
 
-    /* Application de la decision (et deplacement eventuel a profondeur 1) sous verrou */
-    int    moved = 0;
+    /* Application atomique de la decision via sync/gates.c (displace_gate / reserve_specific_gate) */
+    int    moved = 0, ok = 0, inv = 0;
     char   chosen_name[8] = "?";
     char   moved_flight[16] = "", moved_from[8] = "", moved_to[8] = "";
     double moved_dist = 0.0;
 
     pthread_mutex_lock(&state_lock);
-    if (gates[chosen_idx].status == GATE_RESERVED &&
-        strcmp(gates[chosen_idx].flight, flight_id) != 0) {
-        flight_state_t *other = find_flight(gates[chosen_idx].flight);
+    f = find_flight(flight_id);
+    char cur_owner[FLIGHT_ID_LEN];
+    gate_owner(chosen_idx, cur_owner, sizeof cur_owner);
+
+    if (f && strcmp(cur_owner, "NONE") != 0 && strcmp(cur_owner, flight_id) != 0) {
+        /* Deplacement atomique a profondeur 1 via displace_gate() d'Emna */
+        flight_state_t *other = find_flight(cur_owner);
         if (other && is_displaceable_gate(chosen_idx)) {
-            int other_plan = gate_index(other->planned_gate);
+            int other_plan = gate_id_from_name(other->planned_gate);
             int reloc = find_closest_free_gate(other_plan, chosen_idx);
             if (reloc >= 0) {
-                snprintf(moved_flight, sizeof moved_flight, "%s", other->id);
-                snprintf(moved_from, sizeof moved_from, "%s", gates[chosen_idx].id);
-                snprintf(moved_to, sizeof moved_to, "%s", gates[reloc].id);
-                moved_dist = (other_plan >= 0) ? DIST[other_plan][reloc] : 0.0;
+                release_old_gate_if_owned(f, chosen_idx);
+                if (displace_gate(chosen_idx, reloc, flight_id) == 0) {
+                    snprintf(moved_flight, sizeof moved_flight, "%s", other->id);
+                    snprintf(moved_from, sizeof moved_from, "%s", gate_name(chosen_idx));
+                    snprintf(moved_to, sizeof moved_to, "%s", gate_name(reloc));
+                    moved_dist = (other_plan >= 0) ? DIST[other_plan][reloc] : 0.0;
 
-                assign_gate_locked(other, reloc);
-                other->displaced = 1;
-                moved = 1;
+                    snprintf(other->gate, sizeof other->gate, "%s", gate_name(reloc));
+                    other->displaced = 1;
+                    snprintf(f->gate, sizeof f->gate, "%s", gate_name(chosen_idx));
+                    moved = 1;
+                    ok = 1;
+                }
             }
         }
+    } else if (f) {
+        ok = (assign_free_gate_sync(f, chosen_idx) == 0);
     }
 
-    f = find_flight(flight_id);
-    if (f) {
-        assign_gate_locked(f, chosen_idx);
-        f->risk   = final_risk;
-        f->urgent = is_urgent;
-        f->decided = 1;  f->decided_delay = delay;
+    if (ok && f) {
+        f->risk          = final_risk;
+        f->urgent        = is_urgent;
+        f->decided       = 1;
+        f->decided_delay = delay;
     }
-    snprintf(chosen_name, sizeof chosen_name, "%s", gates[chosen_idx].id);
+    snprintf(chosen_name, sizeof chosen_name, "%s", gate_name(chosen_idx));
+    inv = gates_check_invariant();
     pthread_mutex_unlock(&state_lock);
 
-    log_msg("NODE_C", "DECISION %s : porte=%s risque=%.2f priorite=%s (max=%.2f)",
-            flight_id, chosen_name, final_risk, prio, max_risk);
+    if (!ok) {
+        log_msg("NODE_C", "ERREUR sync : echec de reservation/deplacement sur %s pour %s",
+                chosen_name, flight_id);
+        return;
+    }
+
+    log_msg("NODE_C", "DECISION %s : porte=%s risque=%.2f priorite=%s (max=%.2f, invariant sync: %s)",
+            flight_id, chosen_name, final_risk, prio, max_risk, inv ? "OK" : "VIOLATION");
     if (moved)
-        log_msg("NODE_C", "DEPLACEMENT %s : %s -> %s (%.0f m, profondeur 1, sans appel IA)",
+        log_msg("NODE_C", "DEPLACEMENT %s : %s -> %s (%.0f m, profondeur 1, via displace_gate)",
                 moved_flight, moved_from, moved_to, moved_dist);
 
     /* Diffusion des decisions vers P et A */
@@ -490,8 +510,6 @@ static void handle_flight_delay(const message_t *m)
 static int handler_c(const message_t *m, void *ctx)
 {
     (void)ctx;
-    /* Les decisions sont serialisees : state_lock est relache pendant les appels
-     * reseau a NODE_B, donc sans ce verrou deux vols pourraient viser la meme porte. */
     pthread_mutex_lock(&decision_lock);
     if (strcmp(m->type, "GATE_UNAVAILABLE") == 0) {
         handle_gate_unavailable(m);
@@ -506,10 +524,20 @@ static int handler_c(const message_t *m, void *ctx)
 
 int main(void)
 {
+    double th = atof(env_or("URGENT_THRESHOLD", "0.80"));
+    if (th > 0.0 && th <= 1.0) g_urgent_threshold = th;
+
+    /* Initialisation du module sync/ d'Emna et reservation du planning initial (Table 2) */
+    gates_init();
+    reserve_specific_gate(gate_id_from_name("G12"), "TU701");
+    reserve_specific_gate(gate_id_from_name("G18"), "TU702");
+    reserve_specific_gate(gate_id_from_name("G20"), "TU703");
+
     node_init(&to_a, "NODE_A", "NODE_C", env_or("HOST_A", "127.0.0.1"), PORT_A);
     node_init(&to_b, "NODE_B", "NODE_C", env_or("HOST_B", "127.0.0.1"), PORT_B);
     node_init(&to_p, "NODE_P", "NODE_C", env_or("HOST_P", "127.0.0.1"), PORT_P);
 
-    log_msg("NODE_C", "pret sur le port %d (seuil URGENT = %.2f)", PORT_C, URGENT_THRESHOLD);
+    log_msg("NODE_C", "pret sur le port %d (seuil URGENT = %.2f, sync/gates.c actif, invariant: %s)",
+            PORT_C, g_urgent_threshold, gates_check_invariant() ? "OK" : "VIOLATION");
     return serve(PORT_C, handler_c, NULL);
 }

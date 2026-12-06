@@ -13,8 +13,8 @@ node_a: node_a.c net.c net.h
 node_b: node_b.c net.c ia_mock.c net.h ia_mock.h
 	$(CC) $(CFLAGS) node_b.c net.c ia_mock.c -o $@ $(LDFLAGS) -lm
 
-node_c: node_c.c net.c net.h
-	$(CC) $(CFLAGS) node_c.c net.c -o $@ $(LDFLAGS)
+node_c: node_c.c net.c ../sync/gates.c net.h ../sync/gates.h
+	$(CC) $(CFLAGS) node_c.c net.c ../sync/gates.c -o $@ $(LDFLAGS)
 
 node_p: node_p.c net.c net.h
 	$(CC) $(CFLAGS) node_p.c net.c -o $@ $(LDFLAGS)
