@@ -13,6 +13,7 @@ typedef enum
     GATE_FREE = 0,
     GATE_RESERVED,
     GATE_UNAVAILABLE
+
 } gate_state_t;
 
 typedef struct
@@ -38,10 +39,10 @@ int displace_gate(int target_gate, int fallback_gate, const char *urgent_flight)
 void gate_set_unavailable(int gate_id);
 
 /* Utilitaires (conversion index <-> nom pour les messages JSON) */
-/* Utilitaires (conversion index <-> nom pour les messages JSON) */
 const char *gate_name(int gate_id);
 int gate_id_from_name(const char *name);
 int gates_check_invariant(void);
 const char *gate_owner(int gate_id, char *buf, size_t buf_len);
+gate_state_t gate_get_state(int gate_id);
 
 #endif /* GATES_H */
