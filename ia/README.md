@@ -16,6 +16,7 @@ pip install -r requirements.txt
 | 1. Générer les données | `python generate_data.py --n 10000 --seed 42` | `data/dataset.csv` |
 | 2. Entraîner + évaluer | `python train.py` | `models/model.joblib`, `results/performances.csv`, `results/confusion_*.png` |
 | 3. Temps d'inférence | `python benchmark_inference.py --n 1000` | `results/inference_time.json` |
+| 3b. Figures du rapport | `python make_figures.py` | `figures/*.png` |
 | 4. Une prédiction | `python predict_risk.py 20 35 10 450 12` | risque de TU701 en G15 |
 | 4b. Version factice | `python predict_risk.py --mock 20 35 10 450 12` | `0.8700` |
 | 5. Nœud B | `python risk_server.py --port 5001` (ou `--mock`) | serveur TCP |
@@ -39,7 +40,7 @@ pip install -r requirements.txt
 -> {"id":1042,"type":"RISK_REQUEST","origin":"NODE_C","timestamp":1764054300123,
     "payload":{"flight":"TU701","gate":"G15","delay":20,"nb_connections":35,"time_left":10,"gate_distance":450,"security_wait":12}}
 <- {"id":1042,"type":"RISK_RESULT","origin":"NODE_B","timestamp":...,
-    "payload":{"flight":"TU701","gate":"G15","risk":0.88,"inference_ms":0.9}}
+    "payload":{"flight":"TU701","gate":"G15","risk":0.82,"inference_ms":0.9}}
 ```
 Le champ `inference_ms` est en plus du contrat (utile pour les mesures de T3) ; il peut être ignoré.
 
@@ -51,10 +52,12 @@ double risk; fscanf(p, "%lf", &risk); pclose(p);
 ⚠ `popen` recharge le modèle à chaque appel (~0,5 s) : incompatible avec la deadline de 200 ms de T3. En exécution réelle, utiliser le serveur.
 
 ## Résultats sur le scénario de référence
+Modèle retenu : régression logistique (F1 = 0,892, AUC = 0,961, inférence ≈ 1 ms).
+
 | Vol @ porte | Entrées | Risque modèle | Valeur du document | Décision |
 |---|---|---|---|---|
-| TU701 @ G15 | 20, 35, 10, 450, 12 | 0,88 | 0,87 | non retenue |
-| TU701 @ G18 | 20, 35, 10, 250, 12 | 0,86 | 0,62 | **retenue** (risque minimal) |
-| TU703 @ G20 | 5, 30, 25, 450, 12 | 0,39 | 0,41 | vol normal (< 0,80) |
+| TU701 @ G15 | 20, 35, 10, 450, 12 | 0,82 | 0,87 | vol urgent (≥ 0,80) |
+| TU701 @ G18 | 20, 35, 10, 250, 12 | 0,78 | 0,62 | **retenue** (risque minimal) |
+| TU703 @ G20 | 5, 30, 25, 450, 12 | 0,50 | 0,41 | vol normal (< 0,80) |
 
-Les trois décisions du scénario sont identiques. Seul le risque de TU701 en G18 diffère des valeurs du document, qui étaient fixées à la main avant l'entraînement.
+Les trois décisions du scénario sont identiques ; seules les valeurs exactes diffèrent de celles fixées à la main avant l'entraînement.
