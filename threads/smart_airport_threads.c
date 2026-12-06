@@ -1,22 +1,18 @@
 /*
  * ============================================================================
  *  AI SMART AIRPORT - Milestone 3 : Threads POSIX et modelisation temps reel
- *  Auteur : Mayssa
- *  Aligne sur : "AI Smart Airport : scenario de reference" et
- *               "Specification et architecture" (format de messages commun)
  * ============================================================================
  *
- *  Taches (parametres du scenario, section 6) :
+ *  Taches:
  *    T1  Surveillance des vols    noeud A  periodique  P=100 ms D=100 ms C=5 ms   critique
  *    T2  Surveillance des files   noeud A  periodique  P=500 ms D=500 ms C=10 ms  non critique
  *    T3  Prediction IA            noeud B  sporadique  D=200 ms C=10..50 ms       critique
  *    T4  Decisions et ressources  noeud C  sporadique  D=100 ms C=20 ms           critique *
- *  Dans ce milestone, les trois noeuds sont des THREADS du meme processus
- *  (la distribution sur sockets est le milestone 7, par Mariem). Les threads
- *  s'echangent deja des messages du FORMAT COMMUN (id, type, origin,
- *  timestamp, payload) : il suffira de remplacer les files par des sockets.
+ *  Dans ce milestone, les trois noeuds sont des THREADS du meme processus. 
+ *  Les threads s'echangent deja des messages du FORMAT COMMUN (id, type, origin,
+ *  timestamp, payload) .
  *
- *  Flux (chronologie du scenario, 1 minute simulee = 1000 ms reelles) :
+ *  Flux (chronologie du scenario, 1 minute simulee ) :
  *    10h05  T1 recoit FLIGHT_DELAY TU701 (20 min)           -> T4
  *    10h06  T1 recoit GATE_UNAVAILABLE G12                  -> T4
  *    10h07  file securite = 120 : T2 detecte -> QUEUE_ALERT -> T4
@@ -29,8 +25,8 @@
  *  Compilation : make   (compile avec ../sync/gates.c)
  *  Execution   : ./airport            scenario nominal, IA factice (30 ms)
  *                ./airport 10         + 10 demandes de risque simultanees (surcharge de T3)
- *                ./airport 10 multi   idem, sans fixer sur un seul CPU
- *                ./airport 0 ai       avec le modele de Malek (lancer avant ia/risk_server.py)
+ *                ./airport 10 multi    sans fixer sur un seul CPU
+ *                ./airport 0 ai       avec le modele IA (lancer avant ia/risk_server.py)
  *
  *  Par defaut tous les threads sont fixes sur UN coeur (processeur unique simule).
  *
