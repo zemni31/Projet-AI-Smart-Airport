@@ -243,18 +243,23 @@ void release_gate(int gate_id)
     }
 }
 
-void gate_set_unavailable(int gate_id) {
-    if (gate_id < 0 || gate_id >= NB_GATES) {
+void gate_set_unavailable(int gate_id)
+{
+    if (gate_id < 0 || gate_id >= NB_GATES)
+    {
         return;
     }
 
-    for (;;) {
+    for (;;)
+    {
         pthread_mutex_lock(&gates[gate_id].lock);
-        if (gates[gate_id].state == GATE_UNAVAILABLE) {
+        if (gates[gate_id].state == GATE_UNAVAILABLE)
+        {
             pthread_mutex_unlock(&gates[gate_id].lock);
             return;
         }
-        if (gates[gate_id].state == GATE_RESERVED) {
+        if (gates[gate_id].state == GATE_RESERVED)
+        {
             /* Le jeton a déjà été consommé lors de la réservation */
             gates[gate_id].state = GATE_UNAVAILABLE;
             gates[gate_id].flight[0] = '\0';
@@ -262,7 +267,8 @@ void gate_set_unavailable(int gate_id) {
             return;
         }
         /* Cas GATE_FREE : on consomme le jeton de façon atomique sous mutex */
-        if (sem_trywait(&free_gates) == 0) {
+        if (sem_trywait(&free_gates) == 0)
+        {
             gates[gate_id].state = GATE_UNAVAILABLE;
             gates[gate_id].flight[0] = '\0';
             pthread_mutex_unlock(&gates[gate_id].lock);
@@ -274,24 +280,45 @@ void gate_set_unavailable(int gate_id) {
     }
 }
 
-const char *gate_owner(int gate_id, char *buf, size_t buf_len) {
-    if (buf == NULL || buf_len == 0) {
+const char *gate_owner(int gate_id, char *buf, size_t buf_len)
+{
+    if (buf == NULL || buf_len == 0)
+    {
         return "NONE";
     }
-    if (gate_id < 0 || gate_id >= NB_GATES) {
+    if (gate_id < 0 || gate_id >= NB_GATES)
+    {
         snprintf(buf, buf_len, "NONE");
         return buf;
     }
 
     pthread_mutex_lock(&gates[gate_id].lock);
-    if (gates[gate_id].state == GATE_RESERVED && gates[gate_id].flight[0] != '\0') {
+    if (gates[gate_id].state == GATE_RESERVED && gates[gate_id].flight[0] != '\0')
+    {
         snprintf(buf, buf_len, "%s", gates[gate_id].flight);
-    } else {
+    }
+    else
+    {
         snprintf(buf, buf_len, "NONE");
     }
     pthread_mutex_unlock(&gates[gate_id].lock);
     return buf;
 }
+
+gate_state_t gate_get_state(int gate_id)
+{
+    if (gate_id < 0 || gate_id >= NB_GATES)
+    {
+        return GATE_UNAVAILABLE;
+    }
+
+    pthread_mutex_lock(&gates[gate_id].lock);
+    gate_state_t state = gates[gate_id].state;
+    pthread_mutex_unlock(&gates[gate_id].lock);
+
+    return state;
+}
+
 int gates_check_invariant(void)
 {
     int free_count = 0, sv = 0;
