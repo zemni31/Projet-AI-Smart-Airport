@@ -1,0 +1,8 @@
+{
+  "n_appels": 1000,
+  "chargement_modele_ms": 1679.37,
+  "moyenne_ms": 0.979,
+  "mediane_ms": 0.887,
+  "p99_ms": 2.021,
+  "pire_cas_ms": 3.014
+}

@@ -1,0 +1,41 @@
+==================================================================
+ M6 : ordonnancement guidé par l'IA (rafale de 3 vols)
+==================================================================
+  Risques : valeurs factices du sujet
+
+  Vol    arrivée   risque   classe
+  TU702       0 ms   0.20   NORMAL  
+  TU703       1 ms   0.65   ÉLEVÉ   
+  TU701       2 ms   0.87   URGENT  
+
+  Traitements par vol : porte 8 ms -> chemin 12 ms -> notification 5 ms
+  Tâches critiques (toujours prioritaires) : T1_vols C=5 P=D=100, T4_decision C=20 P=D=100
+
+  FIXE (FIFO) (0 à 100 ms)
+    t     0         10        20        30        40        50        60        70        80        90        
+    CPU   VVVVVDDDDDDDDDDDDDDDDDDDDaaaaaaaaaaaaaaaaaaaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbccccccccccccccccccccccccc
+    TU702 .........................ppppppppccccccccccccnnnnn..................................................
+    TU703 ..................................................ppppppppccccccccccccnnnnn.........................
+    TU701 ...........................................................................ppppppppccccccccccccnnnnn
+
+  IA (classe de risque, puis FIFO) (0 à 100 ms)
+    t     0         10        20        30        40        50        60        70        80        90        
+    CPU   VVVVVDDDDDDDDDDDDDDDDDDDDcccccccccccccccccccccccccbbbbbbbbbbbbbbbbbbbbbbbbbaaaaaaaaaaaaaaaaaaaaaaaaa
+    TU702 ...........................................................................ppppppppccccccccccccnnnnn
+    TU703 ..................................................ppppppppccccccccccccnnnnn.........................
+    TU701 .........................ppppppppccccccccccccnnnnn..................................................
+    CPU : V = T1_vols, D = T4_decision, a,b,c… = vols dans l'ordre du tableau, - libre
+    vols : p = recherche de porte, c = calcul de chemin, n = notification
+
+  Temps de réponse depuis l'arrivée du vol (ms)
+                         | FIXE (FIFO)          | IA                   | notification
+  Vol    risque  classe  |  porte chemin  notif |  porte chemin  notif | IA - FIXE
+  TU702    0.20  NORMAL  |     33     45     50 |     83     95    100 | +50 ms
+  TU703    0.65  ÉLEVÉ   |     57     69     74 |     57     69     74 | +0 ms
+  TU701    0.87  URGENT  |     81     93     98 |     31     43     48 | -50 ms
+
+  Garantie des tâches critiques sur [0, 400[ ms
+  Tâche            D | FIXE Rmax / dép. | IA Rmax / dép.  
+  T1_vols        100 |        5 / 0     |        5 / 0    
+  T4_decision    100 |       25 / 0     |       25 / 0    
+  -> identiques : la priorité IA ne touche pas aux tâches critiques
