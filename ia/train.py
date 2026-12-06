@@ -106,12 +106,14 @@ def main():
     print(table)
     table.to_csv("results/performances.csv")
 
-    # Choix : parmi les modèles à moins de 0,01 du meilleur F1, on garde le plus rapide.
-    # En temps réel, quelques millisecondes gagnées comptent plus qu'un gain de F1 négligeable.
+    # Choix : parmi les modèles à moins de 0,01 du meilleur F1 (écart non significatif),
+    # on garde le plus simple. Ordre de préférence : régression logistique, MLP, Random Forest.
+    # La régression logistique est monotone : une porte plus éloignée ne peut jamais donner
+    # un risque plus faible, ce qui rend la comparaison des portes candidates fiable.
     close = table[table["f1"] >= table["f1"].max() - 0.01]
-    best = close["inference_ms"].idxmin()
+    best = next(m for m in ["LogisticRegression", "MLP", "RandomForest"] if m in close.index)
     print(f"\nModèles équivalents en F1 : {list(close.index)}")
-    print(f"Modèle retenu (le plus rapide parmi eux) : {best}")
+    print(f"Modèle retenu (le plus simple parmi eux) : {best}")
     joblib.dump(fitted[best], os.path.join(args.outdir, "model.joblib"))
     with open(os.path.join(args.outdir, "model_info.json"), "w") as f:
         json.dump({"best_model": best, "features": FEATURES,
