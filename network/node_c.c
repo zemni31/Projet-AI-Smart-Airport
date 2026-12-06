@@ -170,7 +170,13 @@ static int query_risk(const char *flight, const char *gate_id,
 
     return 0;
 }
-
+static void *send_p_thread(void *arg)
+{
+    message_t *m = arg;
+    send_msg(&to_p, m);
+    free(m);
+    return NULL;
+}
 static void broadcast_decision(const char *flight, const char *gate_id,
                                double risk, const char *prio,
                                const char *action, long long t0, int notify_p)
@@ -181,14 +187,22 @@ static void broadcast_decision(const char *flight, const char *gate_id,
              "\"priority\":\"%s\",\"action\":\"%s\",\"t0\":%lld}",
              flight, gate_id, risk, prio, action, t0);
 
-    message_t out_p, out_a;
-    if (notify_p) {                       /* P ne traite que les groupes en correspondance */
-        msg_init(&out_p, "DECISION", "NODE_C", pl);
-        send_msg(&to_p, &out_p);
-    }
-
+    message_t out_a;
     msg_init(&out_a, "DECISION", "NODE_C", pl);
     send_msg(&to_a, &out_a);
+    if (notify_p) {
+    message_t *out_p = malloc(sizeof *out_p);
+    if (out_p) {
+        msg_init(out_p, "DECISION", "NODE_C", pl);
+        pthread_t th;
+        if (pthread_create(&th, NULL, send_p_thread, out_p) == 0)
+            pthread_detach(th);
+        else
+            free(out_p);
+    }
+}
+
+    
 }
 
 /* ---------- Gestion des evenements ---------- */
