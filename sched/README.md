@@ -72,7 +72,7 @@ Jusqu'à U = 0,975, les trois politiques tiennent 100 % des échéances. Au-del�
 ### Tâches du système (paramètres M3 de Mayssa)
 T1 vols 5/100, T4 décision 20/100, T3 IA 50/200, T2 files 10/500. Les tâches sporadiques sont prises à leur intervalle minimal, égal à leur échéance. On obtient U = 0,52 ≤ 0,757, donc RM est garanti, avec R = 5 / 25 / 75 / 85 ms.
 
-Le C de T3 retenu (50 ms) est le pire cas du scénario. L'inférence mesurée par Malek est bien plus courte : 3 ms au pire cas observé.
+Le C de T3 retenu (50 ms) est le pire cas du scénario. L'inférence mesurée sur le nœud B est bien plus courte : 2,22 ms au pire cas observé.
 
 ## M6 : ordonnancement guidé par l'IA
 
@@ -84,17 +84,21 @@ Le C de T3 retenu (50 ms) est le pire cas du scénario. L'inférence mesurée pa
 | 0,50 à 0,80 | ÉLEVÉ |
 | < 0,50 | NORMAL |
 
-À l'intérieur d'une classe, les vols sont servis dans l'ordre d'arrivée.
+À l'intérieur d'une classe, le vol au risque le plus élevé passe d'abord, puis l'ordre d'arrivée. Un vol sans correspondance n'est pas envoyé à l'IA : son risque vaut 0 (classe NORMAL).
+
+En mode `ai`, le risque d'un vol est le maximum sur ses portes candidates (TU701 : G15 et G18), comme pour le statut « urgent » du nœud C.
 
 **Garantie.** T1 (vols) et T4 (décisions) restent **toujours au-dessus** des traitements de vols. L'IA ne réordonne que la classe non critique.
 
 **Situation simulée.** Une rafale arrive dans l'ordre TU702, TU703, TU701, ce qui est le cas le plus défavorable pour TU701 en FIFO. Chaque vol enchaîne trois traitements : recherche de porte (8 ms), calcul de chemin (12 ms), notification (5 ms).
 
-| Vol | Risque | Classe | FIXE porte/chemin/notif (ms) | IA porte/chemin/notif (ms) |
+| Vol | Risque du modèle (`ai`) | Classe | FIXE porte/chemin/notif (ms) | IA porte/chemin/notif (ms) |
 |---|---|---|---|---|
-| TU702 | 0,20 | NORMAL | 33 / 45 / 50 | 83 / 95 / 100 |
-| TU703 | 0,65 | ÉLEVÉ | 57 / 69 / 74 | 57 / 69 / 74 |
-| TU701 | 0,87 | URGENT | 81 / 93 / **98** | 31 / 43 / **48** |
+| TU702 | – (sans correspondance) | NORMAL | 33 / 45 / 50 | 83 / 95 / 100 |
+| TU703 | 0,4996 | NORMAL | 57 / 69 / 74 | 57 / 69 / 74 |
+| TU701 | 0,8179 | URGENT | 81 / 93 / **98** | 31 / 43 / **48** |
+
+Avec les valeurs factices du sujet (`./ai_sched`, TU701 0,87, TU703 0,65, TU702 0,20), l'ordre et les temps sont identiques.
 
 | Tâche critique | D | Rmax FIXE | Rmax IA | Dépassements |
 |---|---|---|---|---|
@@ -107,11 +111,6 @@ Le C de T3 retenu (50 ms) est le pire cas du scénario. L'inférence mesurée pa
 - **Avec 5 vols normaux en plus** (`./ai_sched 5`) : TU701 passe de 268 à 43 ms.
 
 ### Prédiction probabiliste et garantie déterministe
-- **Le risque est une estimation statistique.** Le modèle peut se tromper (rappel 0,85, donc environ 15 % des correspondances manquées non détectées), et sa valeur change avec les entrées.
+- **Le risque est une estimation statistique.** Le modèle peut se tromper (rappel 0,884 : 76 des 653 correspondances manquées du jeu de test non détectées), et sa valeur change avec les entrées.
 - **Il ne sert donc qu'à ordonner les traitements non critiques.** Une erreur de l'IA retarde un vol non critique, mais ne fait jamais manquer une échéance de T1 ou T4.
 - **Les échéances critiques reposent sur une analyse déterministe** (bornes de pire cas, temps de réponse ci-dessus), qui ne dépend pas de l'IA.
-
-### Remarque sur le modèle actuel (`ia/models/model.joblib`)
-Le serveur de `ia/` renvoie actuellement **0,73** pour TU701 @ G18 et **0,47** pour TU703. Le README de `ia/` annonce 0,86 et 0,39, et `test_client.py` affiche « TU701 urgent : NON ».
-
-Avec ces valeurs, TU701 passe en classe ÉLEVÉ, mais reste traité en premier : `./ai_sched 0 ai` donne toujours une notification à 48 ms au lieu de 98. Le modèle et le README de `ia/` sont à revoir avec Malek.

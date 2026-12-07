@@ -1,3 +1,4 @@
 sched_sim
 ai_sched
 *.o
+results/trace_aeroport.csv

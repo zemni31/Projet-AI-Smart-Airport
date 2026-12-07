@@ -13,14 +13,16 @@
  *    FIXE : les traitements de vols ont tous la même priorité fixe,
  *           servis dans l'ordre d'arrivée (FIFO) ;
  *    IA   : les traitements sont classés selon le risque prédit
- *           (>= 0,80 URGENT, 0,50 à 0,80 ÉLEVÉ, < 0,50 NORMAL), FIFO dans une classe.
+ *           (>= 0,80 URGENT, 0,50 à 0,80 ÉLEVÉ, < 0,50 NORMAL) ; dans une classe,
+ *           le risque le plus élevé d'abord, puis l'ordre d'arrivée.
  *  Règle de garantie : dans les DEUX cas, T1 et T4 restent au-dessus de tous les
  *  traitements de vols ; l'IA ne réordonne que la classe non critique.
  *
  *  Usage :
  *    ./ai_sched                 risques factices du sujet (TU701 0,87 ; TU703 0,65 ; TU702 0,20)
  *    ./ai_sched 5               + 5 vols normaux supplémentaires dans la rafale
- *    ./ai_sched 0 ai [port]     risques demandés au modèle de Malek (ia/risk_server.py)
+ *    ./ai_sched 0 ai [port]     risques demandés au modèle (ia/risk_server.py) : pour un vol,
+ *                               risque max sur ses portes candidates (règle « urgent » du nœud C)
  *    ./ai_sched 0 --csv out     écrit aussi la trace pour les figures
  * ========================================================================= */
 #include <stdio.h>
@@ -57,7 +59,17 @@ typedef struct {
     double risk;
     /* entrées de predict_risk() pour le mode « ai » (contrat d'interface)         */
     int delay, nb_conn, tleft, gate_dist, sec_wait, has_conn;
+    const char *g1, *g2;         /* portes candidates évaluées (g2 facultative)      */
+    int gate_dist2;              /* distance de g2 à la porte de départ              */
 } flight_t;
+
+/* risque affiché : 4 décimales (une valeur proche d'un seuil reste lisible), « - » sans correspondance */
+static const char *risk_str(const flight_t *f, int model) {
+    static char buf[4][16]; static int k; char *b = buf[k++ & 3];
+    if (model && !f->has_conn) snprintf(b, 16, "%6s", "-");
+    else snprintf(b, 16, "%6.4f", f->risk);
+    return b;
+}
 
 typedef struct {
     int done[MAXF][NPH];         /* instant de fin de chaque phase                  */
@@ -98,7 +110,8 @@ static void simulate(const flight_t *F, int nf, int use_ai, run_t *R) {
             if (best < 0) { best = f; continue; }
             if (use_ai) {
                 cls_t cf = classify(F[f].risk), cb = classify(F[best].risk);
-                if (cf < cb || (cf == cb && F[f].arrival < F[best].arrival)) best = f;
+                if (cf < cb || (cf == cb && (F[f].risk > F[best].risk ||
+                    (F[f].risk == F[best].risk && F[f].arrival < F[best].arrival)))) best = f;
             } else if (F[f].arrival < F[best].arrival) best = f;
         }
         if (best < 0) { R->cpu[t] = '-'; continue; }
@@ -114,7 +127,7 @@ static void simulate(const flight_t *F, int nf, int use_ai, run_t *R) {
 }
 
 /* --------------------------------------------- risque : factice ou modèle */
-static double query_model(int port, const flight_t *f, int id) {
+static double query_model(int port, const flight_t *f, const char *gate, int dist, int id) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     struct sockaddr_in a; memset(&a, 0, sizeof a);
@@ -124,9 +137,9 @@ static double query_model(int port, const flight_t *f, int id) {
     char req[512], resp[1024];
     int n = snprintf(req, sizeof req,
         "{\"id\":%d,\"type\":\"RISK_REQUEST\",\"origin\":\"NODE_C\",\"timestamp\":0,"
-        "\"payload\":{\"flight\":\"%s\",\"gate\":\"G18\",\"delay\":%d,\"nb_connections\":%d,"
+        "\"payload\":{\"flight\":\"%s\",\"gate\":\"%s\",\"delay\":%d,\"nb_connections\":%d,"
         "\"time_left\":%d,\"gate_distance\":%d,\"security_wait\":%d}}\n",
-        id, f->name, f->delay, f->nb_conn, f->tleft, f->gate_dist, f->sec_wait);
+        id, f->name, gate, f->delay, f->nb_conn, f->tleft, dist, f->sec_wait);
     double risk = -1;
     if (send(fd, req, (size_t)n, 0) == n) {
         size_t len = 0;
@@ -173,21 +186,25 @@ int main(int argc, char **argv) {
     /* Ordre d'arrivée dans la rafale : TU702, [vols supplémentaires], TU703, TU701.
      * TU701 arrive en dernier : c'est le cas où la FIFO lui est la plus défavorable. */
     flight_t F[MAXF]; int nf = 0;
-    F[nf++] = (flight_t){"TU702", 0, 0.20, 0, 0, 0, 0, 0, 0};
+    F[nf++] = (flight_t){"TU702", 0, 0.20, 0, 0, 0, 0, 0, 0, NULL, NULL, 0};
     for (int k = 0; k < extra; k++) {
-        F[nf] = (flight_t){"", 0, 0.20, 0, 0, 0, 0, 0, 0};
+        F[nf] = (flight_t){"", 0, 0.20, 0, 0, 0, 0, 0, 0, NULL, NULL, 0};
         snprintf(F[nf].name, sizeof F[nf].name, "X%02d", k + 1);
         F[nf].arrival = nf; nf++;
     }
-    F[nf] = (flight_t){"TU703", 0, 0.65, 5, 30, 25, 450, 12, 1}; F[nf].arrival = nf; nf++;
-    F[nf] = (flight_t){"TU701", 0, 0.87, 20, 35, 10, 250, 12, 1}; F[nf].arrival = nf; nf++;
+    F[nf] = (flight_t){"TU703", 0, 0.65, 5, 30, 25, 450, 12, 1, "G20", NULL, 0}; F[nf].arrival = nf; nf++;
+    F[nf] = (flight_t){"TU701", 0, 0.87, 20, 35, 10, 450, 12, 1, "G15", "G18", 250}; F[nf].arrival = nf; nf++;
 
     const char *source = "valeurs factices du sujet";
     if (use_model) {
         int ok = 1;
         for (int f = 0; f < nf; f++) {
-            if (!F[f].has_conn) continue;          /* sans correspondance : pas de risque à prédire */
-            double r = query_model(port, &F[f], 1000 + f);
+            if (!F[f].has_conn) { F[f].risk = 0.0; continue; }  /* sans correspondance : pas d'appel à l'IA */
+            double r = query_model(port, &F[f], F[f].g1, F[f].gate_dist, 1000 + 2 * f);
+            if (r >= 0 && F[f].g2) {
+                double r2 = query_model(port, &F[f], F[f].g2, F[f].gate_dist2, 1001 + 2 * f);
+                if (r2 < 0) r = -1; else if (r2 > r) r = r2;
+            }
             if (r < 0) { ok = 0; break; }
             F[f].risk = r;
         }
@@ -199,7 +216,7 @@ int main(int argc, char **argv) {
     printf("==================================================================\n");
     printf("  Risques : %s\n\n  %-6s %s %6s   %s\n", source, "Vol", padded("arrivée", 9), "risque", "classe");
     for (int f = 0; f < nf; f++)
-        printf("  %-6s %6d ms %6.2f   %s\n", F[f].name, F[f].arrival, F[f].risk, padded(CN[classify(F[f].risk)], 8));
+        printf("  %-6s %6d ms %s   %s\n", F[f].name, F[f].arrival, risk_str(&F[f], use_model), padded(CN[classify(F[f].risk)], 8));
     printf("\n  Traitements par vol : porte %d ms -> chemin %d ms -> notification %d ms\n", PHC[0], PHC[1], PHC[2]);
     printf("  Tâches critiques (toujours prioritaires) : T1_vols C=5 P=D=100, T4_decision C=20 P=D=100\n");
 
@@ -218,8 +235,8 @@ int main(int argc, char **argv) {
            "porte", "chemin", "notif", "porte", "chemin", "notif", "IA - FIXE");
     for (int f = 0; f < nf; f++) {
         int a = F[f].arrival;
-        printf("  %-6s %6.2f  %s | %6d %6d %6d | %6d %6d %6d | %+d ms\n",
-               F[f].name, F[f].risk, padded(CN[classify(F[f].risk)], 7),
+        printf("  %-6s %s  %s | %6d %6d %6d | %6d %6d %6d | %+d ms\n",
+               F[f].name, risk_str(&F[f], use_model), padded(CN[classify(F[f].risk)], 7),
                Rf.done[f][0] - a, Rf.done[f][1] - a, Rf.done[f][2] - a,
                Ri.done[f][0] - a, Ri.done[f][1] - a, Ri.done[f][2] - a,
                Ri.done[f][2] - Rf.done[f][2]);

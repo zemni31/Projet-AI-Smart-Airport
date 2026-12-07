@@ -1,4 +1,4 @@
-git checkout -b ferdawes-sched"""Figures du module ordonnancement (M5, M6) à partir des CSV écrits par
+"""Figures du module ordonnancement (M5, M6) à partir des CSV écrits par
 sched_sim et ai_sched (option --csv).
 
     python3 plot_sched.py results        # lit results/*.csv, écrit results/*.png
