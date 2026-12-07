@@ -1,0 +1,9 @@
+node_a
+node_b
+node_c
+node_p
+bench_server
+bench
+test_*
+*.o
+latency.csv
