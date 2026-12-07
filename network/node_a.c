@@ -7,7 +7,7 @@
  */
 #define _GNU_SOURCE
 #include "net.h"
-
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
