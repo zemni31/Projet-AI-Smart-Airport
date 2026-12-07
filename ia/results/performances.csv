@@ -1,4 +1,4 @@
 model,accuracy,precision,recall,f1,auc,train_time_s,inference_ms
-LogisticRegression,0.911,0.868,0.853,0.86,0.953,0.022,0.575
-RandomForest,0.91,0.885,0.828,0.855,0.948,0.699,6.985
-MLP,0.911,0.885,0.831,0.857,0.95,1.672,0.694
+LogisticRegression,0.929,0.9,0.884,0.892,0.961,0.011,0.523
+RandomForest,0.929,0.912,0.871,0.891,0.958,0.59,4.004
+MLP,0.931,0.918,0.87,0.893,0.962,0.913,0.515

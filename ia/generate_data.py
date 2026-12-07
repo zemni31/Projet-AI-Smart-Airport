@@ -37,8 +37,8 @@ def generate(n: int, seed: int) -> pd.DataFrame:
     security_real = security_wait * rng.lognormal(0, 0.4, n)   # l'attente réelle s'écarte de l'annonce
     drift = delay * rng.uniform(0, 0.10, n)                    # un vol en retard dérive encore un peu
     group = 0.05 * nb_connections                              # un grand groupe avance plus lentement
-    boarding_close = 2                                         # fermeture de la porte avant le départ
-    other = rng.normal(0, 12, n)                               # tout le reste (attente du vol, file prioritaire...)
+    boarding_close = 4                                         # fermeture de la porte avant le départ
+    other = rng.normal(0, 8, n)                               # tout le reste (attente du vol, file prioritaire...)
 
     # 3) Marge réelle : négative => le groupe arrive trop tard
     margin = time_left - (walk + security_real + drift + group + boarding_close) + other
